@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import {
   createChallengeResponse,
+  generationStats,
   verifyChallenge,
   verifyToken
 } from "../src/challenge-api.js";
@@ -93,4 +94,22 @@ test("verifyToken rejects tampered, expired, and malformed tokens", () => {
   const jti = "deadbeefdeadbeef";
   const sig = createHmac("sha256", SECRET).update(`${iat}.${exp}.${jti}`).digest("hex");
   assert.equal(verifyToken(`${iat}.${exp}.${jti}.${sig}`, SECRET).error, "Token expired.");
+});
+
+test("challenges are only issued after passing the generation self-check", () => {
+  const before = { ...generationStats };
+  const count = 12;
+  for (let i = 0; i < count; i += 1) createChallengeResponse(SECRET);
+  // Every challenge costs at least one image attempt; re-rolls only add to that.
+  assert.ok(generationStats.attempts - before.attempts >= count);
+  // The self-check re-rolls until the true cell and fiducials dominate, so an
+  // unverified challenge should be vanishingly rare (allow one for randomness).
+  assert.ok(generationStats.unverified - before.unverified <= 1, "challenges were issued without a passing self-check");
+});
+
+test("challenge carries a lure digest for the painted bait code, never the bait itself", () => {
+  const ch = createChallengeResponse(SECRET);
+  assert.match(ch.lureDigest, /^[0-9a-f]{64}$/);
+  assert.equal("bait" in ch, false);
+  assert.equal(JSON.stringify(ch.agentManifest).includes("lure"), false, "the agent manifest must not mention the bait");
 });

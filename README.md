@@ -76,6 +76,12 @@ Options:
 | `challengeUrl` | `/api/challenge` | Endpoint that returns a new challenge. |
 | `verifyUrl` | `/api/verify` | Endpoint that verifies an answer and nonce. |
 | `onSolved(token)` | no-op | Callback fired after a successful verification. |
+| `scope` | `"redacted"` | Fused-spectrum panel under the frames: the spectrum is integrated frame by frame and the fiducials are bracketed. `"redacted"` blanks every data-cell region, `"full"` shows everything, `false` removes the panel. |
+| `hostility` | `true` | Effects aimed at people: the frame tears under the cursor, typing and pasting draw remarks, the panel shakes in the last five seconds. Never blocks or delays a submission. |
+
+Every challenge also derives its own look (panel shapes, scope colours, flicker
+rate) from its salt. `prefers-reduced-motion` switches off the shake, the cursor
+tear, the glitch text and the scope loop, and slows the frame flicker.
 
 ## Challenge Endpoint Contract
 
@@ -89,6 +95,7 @@ Options:
   "imageCount": 4,
   "expiresAt": 1760000000000,
   "images": ["data:image/png;base64,..."],
+  "lureDigest": "sha256 hex of \"<id>:<bait code>\"",
   "publicHint": "Multi-image fused CAPTCHA...",
   "agentTask": "Coherently fuse all images...",
   "agentManifest": {
@@ -149,14 +156,30 @@ For each challenge, the server:
 1. Chooses six symbols from a 64-character alphabet.
 2. Maps each symbol through a randomized codebook, layout, transform, and hidden lattice.
 3. Renders several PNG frames with corrupted neon video texture.
-4. Injects coherent Fourier carriers for the real fiducials and data cells.
-5. Injects per-frame phantom carriers and decoys with random phase.
-6. Signs the expiry and expected checksum into the challenge id (HMAC), keeping no server-side state.
+4. Paints a six-character bait code into every frame in a chunky pixel font. It is
+   what a person, or a model that only looks at the picture, will read. It is never
+   the answer, and it moves and changes size per frame so it washes out of the
+   fused spectrum. `lureDigest` lets the widget recognise it when someone types it.
+5. Injects coherent Fourier carriers for the real fiducials and data cells.
+6. Injects per-frame phantom carriers and decoys with random phase.
+7. Decodes its own frames against the hidden geometry and re-rolls them until the
+   fiducials are the strongest bins and the true cell clearly beats every other
+   cell in its slot. The check runs on the mean of R, G and B, which the manifest
+   now names as the grayscale to use (`solve.grayscale`); a solver reading a single
+   colour channel still misreads about 1 challenge in 100. Without the check, clipping to 0..255 made roughly 1 challenge in
+   400 unreadable by a solver that follows the spec to the letter.
+8. Signs the expiry and expected checksum into the challenge id (HMAC), keeping no server-side state.
 
 A compliant agent is expected to solve from rendered frames and the public
 manifest for that live challenge. This public repository intentionally does not
 ship a runnable reference solver: publishing one would encourage agents to read
 the implementation instead of performing the intended pixel-grounded work.
+The widget's spectrum scope is display only and, by default, redacted: the inside
+of every slot is blanked before anything is drawn. That matters because the canvas
+is readable by any script on the page. With `scope: "full"` an agent can skip the
+transform and read the answer cells straight off the panel, so keep `"full"` for
+demos where that is acceptable. Even redacted, the bracket positions give away the
+lattice geometry; mount with `scope: false` if that must stay hidden too.
 
 ## Server Notes
 

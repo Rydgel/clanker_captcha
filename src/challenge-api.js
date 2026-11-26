@@ -27,6 +27,31 @@ const PHANTOM_FACTOR = 1.3; // per-image phantom still beats the true cell, with
 const DECOY_AMP = 4;
 const DECOY_COUNT = 6;
 
+// Self-check knobs. Every challenge is decoded against its own (hidden) geometry
+// before it is issued, so a spec-literal solver is guaranteed to succeed: clipping
+// to 0..255 and the background art can otherwise push a spurious bin above the
+// true data cell in a small fraction of challenges.
+const CHECK_CELL_MARGIN = 1.3; // true cell vs the runner-up interior cell of its slot
+const CHECK_FIDUCIAL_MARGIN = 1.15; // weakest fiducial vs the strongest non-fiducial bin
+const CHECK_DC_GUARD = 2; // bins with |kx| and |ky| both <= this are plain image brightness, not carriers
+const MAX_IMAGE_ATTEMPTS = 4;
+
+// Bait: a fake six-character code painted into every frame in a chunky 3x5 font. It is
+// what a person (or a model that just "looks" at the picture) will read and type, and it
+// is never the answer. Look-alike glyphs (O/0, I/1, B/8, S/5, Z/2...) are left out so it
+// reads cleanly. Rows are 3-bit masks, top to bottom.
+const BAIT_LENGTH = 6;
+const BAIT_FONT = {
+  A: "25755", C: "34443", E: "74647", F: "74644", H: "55755", J: "11152",
+  L: "44447", P: "65644", R: "65655", T: "72222", U: "55557", X: "55255",
+  Y: "55222", 3: "61216", 4: "55711", 6: "34757", 7: "71222", 9: "75716"
+};
+const BAIT_ALPHABET = Object.keys(BAIT_FONT).join("");
+
+// Counters for tests and tuning: how often the self-check had to re-roll the images.
+// `unverified` counts challenges issued without a passing self-check (should stay ~0).
+export const generationStats = { challenges: 0, attempts: 0, unverified: 0 };
+
 function clamp(value) {
   return Math.max(0, Math.min(255, Math.round(value)));
 }
@@ -170,7 +195,7 @@ function getBloomMaps() {
 
 // Each image gets its own corrupted video texture so the frames visibly differ
 // (the coherent carriers live in the frequency domain and are unaffected).
-function drawBackground(pixels) {
+function drawBackground(pixels, bait) {
   const palette = PALETTES[randomInt(PALETTES.length)];
   const accents = [palette.a, palette.b, palette.c];
   const phaseA = randomPhase();
@@ -265,6 +290,34 @@ function drawBackground(pixels) {
       pixels.set(copy, row * WIDTH * 4);
       for (let x = 0; x < WIDTH; x += 1) {
         blendPixel(x, row, tint[0], tint[1], tint[2], tintAmount);
+      }
+    }
+  }
+
+  // Bait code. Size, position, slant and colour are re-rolled for every frame: that keeps
+  // it legible across the flicker while making its spectrum incoherent between frames, so
+  // it washes out of the fused sum like every other decoration.
+  if (bait) {
+    const cellW = randomInt(7, 10);
+    const cellH = randomInt(9, 13);
+    const advance = cellW * 4;
+    const totalW = bait.length * advance - cellW;
+    const x0 = randomInt(4, Math.max(5, WIDTH - totalW - 3));
+    const y0 = randomInt(4, Math.max(5, HEIGHT - 5 * cellH - 3));
+    const slant = (randomInt(0, 9) - 4) / 2;
+    const color = accents[randomInt(3)];
+    const alpha = 0.46 + randomInt(0, 22) / 100;
+    for (let g = 0; g < bait.length; g += 1) {
+      const rows = BAIT_FONT[bait[g]];
+      const lift = randomInt(-3, 4);
+      for (let row = 0; row < 5; row += 1) {
+        const mask = Number(rows[row]);
+        const dx = Math.round((row - 2) * slant);
+        for (let col = 0; col < 3; col += 1) {
+          if (mask & (4 >> col)) {
+            fillRect(x0 + g * advance + col * cellW + dx, y0 + lift + row * cellH, cellW, cellH - 1, color, alpha);
+          }
+        }
       }
     }
   }
@@ -386,17 +439,133 @@ function injectCarriers(pixels, carriers) {
   }
 }
 
-function generateChallengeImages(symbols, params) {
-  const permInv = invertPermutation(params.permutation);
-  const coherent = buildCoherentCarriers(symbols, params, permInv);
-  const images = [];
-  for (let k = 0; k < params.imageCount; k += 1) {
-    const pixels = new Uint8ClampedArray(WIDTH * HEIGHT * 4);
-    drawBackground(pixels);
-    injectCarriers(pixels, coherent.concat(buildIncoherentCarriers(symbols, params, permInv)));
-    images.push(encodePng(WIDTH, HEIGHT, pixels));
+// ----- self-check: fused spectrum of the frames exactly as they will be served ----------
+let DFT_TABLES = null;
+function getDftTables() {
+  if (DFT_TABLES) return DFT_TABLES;
+  const cosW = new Float64Array(WIDTH), sinW = new Float64Array(WIDTH);
+  const cosH = new Float64Array(HEIGHT), sinH = new Float64Array(HEIGHT);
+  for (let i = 0; i < WIDTH; i += 1) { cosW[i] = Math.cos(Math.PI * 2 * i / WIDTH); sinW[i] = Math.sin(Math.PI * 2 * i / WIDTH); }
+  for (let i = 0; i < HEIGHT; i += 1) { cosH[i] = Math.cos(Math.PI * 2 * i / HEIGHT); sinH[i] = Math.sin(Math.PI * 2 * i / HEIGHT); }
+  DFT_TABLES = { cosW, sinW, cosH, sinH };
+  return DFT_TABLES;
+}
+
+// |sum of the frames' DFTs| for ky in 0..H/2 and every kx. The DFT is linear, so the
+// coherent sum of the spectra equals the spectrum of the summed frames: one transform.
+// Rows are transformed for kx in 0..W/2 only; the other half follows by conjugation.
+function fusedSpectrum(frames) {
+  const { cosW, sinW, cosH, sinH } = getDftTables();
+  const N = WIDTH * HEIGHT;
+  const sum = new Float64Array(N);
+  for (const pixels of frames) {
+    for (let i = 0; i < N; i += 1) {
+      const o = i * 4;
+      sum[i] += pixels[o] + pixels[o + 1] + pixels[o + 2];
+    }
   }
-  return images;
+
+  const KX = WIDTH / 2 + 1;
+  const rowRe = new Float64Array(HEIGHT * KX), rowIm = new Float64Array(HEIGHT * KX);
+  for (let y = 0; y < HEIGHT; y += 1) {
+    const row = y * WIDTH;
+    for (let kx = 0; kx < KX; kx += 1) {
+      let re = 0, im = 0, j = 0;
+      for (let x = 0; x < WIDTH; x += 1) {
+        const v = sum[row + x];
+        re += v * cosW[j]; im -= v * sinW[j];
+        j += kx; if (j >= WIDTH) j -= WIDTH;
+      }
+      rowRe[y * KX + kx] = re; rowIm[y * KX + kx] = im;
+    }
+  }
+
+  const KY = HEIGHT / 2 + 1;
+  const mag = new Float64Array(KY * WIDTH);
+  for (let kx = 0; kx < KX; kx += 1) {
+    for (let ky = 0; ky < KY; ky += 1) {
+      let a = 0, b = 0, c = 0, d = 0, j = 0;
+      for (let y = 0; y < HEIGHT; y += 1) {
+        const p = rowRe[y * KX + kx], q = rowIm[y * KX + kx];
+        const cs = cosH[j], sn = sinH[j];
+        a += p * cs + q * sn; b += q * cs - p * sn; // bin (kx, ky)
+        c += p * cs - q * sn; d -= q * cs + p * sn; // bin (W - kx, ky), from the conjugate row
+        j += ky; if (j >= HEIGHT) j -= HEIGHT;
+      }
+      mag[ky * WIDTH + kx] = Math.hypot(a, b);
+      if (kx > 0 && kx < WIDTH / 2) mag[ky * WIDTH + (WIDTH - kx)] = Math.hypot(c, d);
+    }
+  }
+  return mag;
+}
+
+// True when a solver that follows the public spec to the letter reads the right answer:
+// the fiducials are the strongest bins away from DC, and in every slot the true data cell
+// is the strongest interior on-lattice cell, both with headroom.
+function challengeIsReadable(frames, params, symbols, permInv) {
+  const mag = fusedSpectrum(frames);
+  const KY = HEIGHT / 2 + 1;
+
+  const fiducials = new Set();
+  let weakestFiducial = Infinity;
+  for (let slot = 0; slot < SLOT_COUNT; slot += 1) {
+    for (const gx of [-1, GRID]) {
+      for (const gy of [-1, GRID]) {
+        const { kx, ky } = gridToBin(params, slot, gx, gy);
+        const index = ky * WIDTH + kx;
+        fiducials.add(index);
+        if (mag[index] < weakestFiducial) weakestFiducial = mag[index];
+      }
+    }
+  }
+  let strongestOther = 0;
+  for (let ky = 0; ky < KY; ky += 1) {
+    for (let kx = 0; kx < WIDTH; kx += 1) {
+      const nearDc = ky <= CHECK_DC_GUARD && (kx <= CHECK_DC_GUARD || kx >= WIDTH - CHECK_DC_GUARD);
+      const index = ky * WIDTH + kx;
+      if (!nearDc && !fiducials.has(index) && mag[index] > strongestOther) strongestOther = mag[index];
+    }
+  }
+  if (weakestFiducial < strongestOther * CHECK_FIDUCIAL_MARGIN) return false;
+
+  for (let slot = 0; slot < SLOT_COUNT; slot += 1) {
+    const cellValue = permInv[SYMBOLS.indexOf(symbols[slot])];
+    const cell = layoutToCell(params.layout, cellValue);
+    const truth = applyTransform(params.transform, cell.col, cell.row);
+    let trueMag = 0, runnerUp = 0;
+    for (let gx = 0; gx < GRID; gx += 1) {
+      for (let gy = 0; gy < GRID; gy += 1) {
+        const { kx, ky } = gridToBin(params, slot, gx, gy);
+        const m = mag[ky * WIDTH + kx];
+        if (gx === truth.gx && gy === truth.gy) trueMag = m;
+        else if (m > runnerUp) runnerUp = m;
+      }
+    }
+    if (trueMag < runnerUp * CHECK_CELL_MARGIN) return false;
+  }
+  return true;
+}
+
+function generateChallengeImages(symbols, params, bait) {
+  const permInv = invertPermutation(params.permutation);
+  let frames = [];
+  let verified = false;
+  generationStats.challenges += 1;
+  // Re-roll the images (fresh phases, backgrounds and decoys; same answer) until the
+  // self-check passes. Bounded so a pathological draw cannot run away with the CPU budget.
+  for (let attempt = 0; attempt < MAX_IMAGE_ATTEMPTS && !verified; attempt += 1) {
+    generationStats.attempts += 1;
+    const coherent = buildCoherentCarriers(symbols, params, permInv);
+    frames = [];
+    for (let k = 0; k < params.imageCount; k += 1) {
+      const pixels = new Uint8ClampedArray(WIDTH * HEIGHT * 4);
+      drawBackground(pixels, bait);
+      injectCarriers(pixels, coherent.concat(buildIncoherentCarriers(symbols, params, permInv)));
+      frames.push(pixels);
+    }
+    verified = challengeIsReadable(frames, params, symbols, permInv);
+  }
+  return { images: frames.map((pixels) => encodePng(WIDTH, HEIGHT, pixels)), verified };
 }
 
 function makeChunk(type, data = Buffer.alloc(0)) {
@@ -512,7 +681,7 @@ export function verifyToken(token, secret = resolveSecret()) {
   return { ok: true, issuedAt: Number(issuedAt), exp: Number(exp) };
 }
 
-function createChallenge(secret) {
+function createChallenge(secret, rerolls = 1) {
   const params = generateParams();
   const symbols = shuffledIndices(SYMBOLS.length).slice(0, SLOT_COUNT).map((index) => SYMBOLS[index]);
 
@@ -520,7 +689,17 @@ function createChallenge(secret) {
   const expiresAt = Date.now() + TTL_MS;
   const salt = randomBytes(16).toString("hex");
   const id = `${expiresAt}.${salt}.${signChallenge(secret, expiresAt, salt, answer)}`;
-  const images = generateChallengeImages(symbols, params);
+  let bait = "";
+  do {
+    bait = Array.from({ length: BAIT_LENGTH }, () => BAIT_ALPHABET[randomInt(BAIT_ALPHABET.length)]).join("");
+  } while (bait === answer);
+  const { images, verified } = generateChallengeImages(symbols, params, bait);
+  if (!verified) {
+    // Rare: this answer/geometry kept failing the self-check. Start over once with a
+    // completely new challenge rather than issue one that may not be readable.
+    if (rerolls > 0) return createChallenge(secret, rerolls - 1);
+    generationStats.unverified += 1;
+  }
 
   return {
     id,
@@ -529,6 +708,9 @@ function createChallenge(secret) {
     imageCount: params.imageCount,
     expiresAt,
     images: images.map((png) => `data:image/png;base64,${png.toString("base64")}`),
+    // SHA-256 of "<id>:<bait>". Lets the widget tell "typed the painted letters" apart from
+    // any other wrong answer. It says nothing about the real answer.
+    lureDigest: createHash("sha256").update(`${id}:${bait}`).digest("hex"),
     publicHint:
       "Multi-image fused CAPTCHA. The lattice geometry is NOT disclosed — recover it from the fiducials. A single image is insufficient.",
     agentTask:
@@ -537,6 +719,8 @@ function createChallenge(secret) {
       solve: {
         fusion:
           "Compute the complex DFT of EACH image and SUM the complex spectra across all images (coherent integration), then take magnitude. Real carriers share phase across images and reinforce (x imageCount); per-image phantoms/decoys have random phase and only random-walk up (x sqrt(imageCount)). A single image points at the wrong cell.",
+        grayscale:
+          "Convert each frame to grayscale as (R+G+B)/3 before the DFT. Every challenge is checked to decode that way before it is issued; luma weights also work, a single colour channel is not guaranteed to.",
         imageCount: params.imageCount,
         transform: params.transform,
         transformNote:

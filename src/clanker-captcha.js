@@ -10,6 +10,18 @@ const GLITCH_FLASHES = [
   "GLITCH", "NAN", "CRC FAIL", "OVERFLOW", "RX FAULT", "NEON LEAK",
   "VOLT SURGE", "PHASE CUT", "CYAN SHIFT", "MAGENTA BLEED", "ΔΦ?"
 ];
+const OVERLAY_SELECTOR = ".clanker-captcha__ghost, .clanker-captcha__tear, .clanker-captcha__rip";
+const WRONG_TAUNTS = [
+  "WRONG · THE ANSWER IS NOT VISIBLE TO EYES",
+  "MISMATCH · TRY HAVING AN FFT",
+  "NOPE · ONLY 68,719,476,735 GUESSES LEFT"
+];
+// Colour ramps for the spectrum scope (noise floor -> carrier). One is picked per challenge.
+const SCOPE_PALETTES = [
+  [[2, 3, 10], [0, 70, 120], [0, 245, 255], [255, 255, 255]],
+  [[4, 2, 12], [96, 0, 130], [255, 42, 252], [255, 240, 255]],
+  [[2, 8, 4], [8, 100, 56], [37, 255, 154], [250, 255, 48]]
+];
 let nextManifestId = 0;
 
 function injectStyles() {
@@ -216,7 +228,8 @@ function injectStyles() {
 
     .clanker-captcha__image,
     .clanker-captcha__ghost,
-    .clanker-captcha__tear {
+    .clanker-captcha__tear,
+    .clanker-captcha__rip {
       display: block;
       position: absolute;
       inset: 0;
@@ -509,6 +522,167 @@ function injectStyles() {
       margin-top: 8px;
     }
 
+    /* ---- fuse: the TTL burning down ---- */
+    .clanker-captcha__fuse {
+      height: 3px;
+      margin: 0 0 8px;
+      background: rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+    }
+    .clanker-captcha__fuse > i {
+      display: block;
+      width: 100%;
+      height: 100%;
+      transform-origin: left center;
+      background: linear-gradient(90deg, var(--clanker-green), var(--clanker-acid) 55%, var(--clanker-pink));
+      box-shadow: 0 0 10px rgba(250, 255, 48, 0.7);
+      transition: transform 250ms linear;
+    }
+    .clanker-captcha[data-pressure="mid"] .clanker-captcha__fuse > i {
+      background: linear-gradient(90deg, var(--clanker-acid), var(--clanker-pink));
+    }
+    .clanker-captcha[data-pressure="high"] .clanker-captcha__fuse > i {
+      background: var(--clanker-pink);
+      box-shadow: 0 0 12px rgba(255, 42, 252, 0.9);
+    }
+    .clanker-captcha[data-pressure="high"] .clanker-captcha__timer {
+      border-color: var(--clanker-pink);
+      color: #ffffff;
+    }
+    .clanker-captcha[data-hostile][data-pressure="high"] .clanker-captcha__frames {
+      animation: clanker-shake 0.5s steps(4, end) infinite;
+    }
+    @keyframes clanker-shake {
+      0%, 100% { transform: translate(0, 0); }
+      25% { transform: translate(-1px, 1px); }
+      50% { transform: translate(1px, 0); }
+      75% { transform: translate(0, -1px); }
+    }
+
+    /* ---- seeded frame shapes: every challenge cuts its panels differently ---- */
+    .clanker-captcha[data-variant="1"] .clanker-captcha__image-wrap {
+      clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 12px 100%, 0 calc(100% - 12px));
+    }
+    .clanker-captcha[data-variant="2"] .clanker-captcha__image-wrap {
+      clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 10px);
+    }
+    .clanker-captcha[data-variant="1"] .clanker-captcha__scope {
+      clip-path: polygon(0 10px, 10px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%);
+    }
+    .clanker-captcha[data-variant="2"] .clanker-captcha__scope {
+      clip-path: polygon(0 0, 100% 0, 100% calc(100% - 14px), calc(100% - 14px) 100%, 0 100%);
+    }
+
+    /* ---- cursor rip: the picture tears wherever a hand hovers ---- */
+    .clanker-captcha__rip {
+      z-index: 8;
+      opacity: 0;
+      mix-blend-mode: difference;
+      filter: saturate(3) contrast(1.8) hue-rotate(90deg);
+    }
+    .clanker-captcha__hands {
+      position: absolute;
+      z-index: 9;
+      padding: 1px 5px;
+      border: 1px solid var(--clanker-pink);
+      background: rgba(0, 0, 0, 0.78);
+      color: var(--clanker-pink);
+      font: 800 8px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+      letter-spacing: 1px;
+      white-space: nowrap;
+      pointer-events: none;
+      opacity: 0;
+      transform: translate(8px, -130%);
+    }
+
+    /* ---- scope: the fused spectrum, integrating frame by frame ---- */
+    .clanker-captcha__scope {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 10 / 3;
+      margin-top: 6px;
+      overflow: hidden;
+      background: #02030a;
+      outline: 1px solid rgba(37, 255, 154, 0.3);
+      box-shadow:
+        0 0 0 1px rgba(0, 245, 255, 0.16) inset,
+        0 0 16px rgba(37, 255, 154, 0.18);
+      clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 8px 100%, 0 calc(100% - 8px));
+    }
+    .clanker-captcha__scope canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      image-rendering: pixelated;
+    }
+    .clanker-captcha__scope-marks {
+      position: absolute;
+      inset: 0;
+      z-index: 2;
+      pointer-events: none;
+    }
+    .clanker-captcha__slot {
+      position: absolute;
+      border: 1px dashed rgba(0, 245, 255, 0.55);
+      opacity: 0;
+    }
+    .clanker-captcha__scope[data-mode="redacted"] .clanker-captcha__slot {
+      background: repeating-linear-gradient(135deg, rgba(0, 245, 255, 0.2) 0 2px, transparent 2px 6px);
+    }
+    .clanker-captcha__lock {
+      position: absolute;
+      width: 9px;
+      height: 9px;
+      margin: -4.5px 0 0 -4.5px;
+      border: 1px solid var(--clanker-acid);
+      box-shadow: 0 0 6px var(--clanker-acid);
+      opacity: 0;
+      transform: scale(3.2) rotate(45deg);
+    }
+    .clanker-captcha__scope.is-locked .clanker-captcha__lock {
+      opacity: 1;
+      transform: scale(1) rotate(0deg);
+      transition: transform 260ms steps(5, end), opacity 120ms linear;
+      transition-delay: calc(var(--i) * 28ms);
+    }
+    .clanker-captcha__scope.is-locked .clanker-captcha__slot {
+      opacity: 0.85;
+      transition: opacity 200ms linear 700ms;
+    }
+    .clanker-captcha__scope-label {
+      position: absolute;
+      left: 6px;
+      bottom: 5px;
+      z-index: 3;
+      padding: 2px 6px;
+      border: 1px solid rgba(37, 255, 154, 0.45);
+      border-radius: 3px;
+      background: rgba(0, 0, 0, 0.72);
+      color: var(--clanker-green);
+      font: 9px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+      letter-spacing: 0.5px;
+      pointer-events: none;
+    }
+
+    /* ---- telemetry: one line of live, true facts and the odd remark ---- */
+    .clanker-captcha__telemetry {
+      min-height: 13px;
+      margin-top: 7px;
+      overflow: hidden;
+      white-space: nowrap;
+      color: rgba(170, 240, 255, 0.78);
+      font: 9px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+      letter-spacing: 0.6px;
+      text-transform: uppercase;
+    }
+    .clanker-captcha__telemetry[data-tone="taunt"] {
+      color: var(--clanker-pink);
+      text-shadow: 0 0 8px rgba(255, 42, 252, 0.6);
+    }
+    .clanker-captcha__telemetry[data-tone="ok"] {
+      color: var(--clanker-green);
+    }
+
     .clanker-captcha[data-state="solved"] {
       border-color: transparent;
       animation: none;
@@ -555,6 +729,22 @@ function injectStyles() {
       opacity: 0.16;
     }
 
+    .clanker-captcha[data-state="solved"] .clanker-captcha__frames {
+      animation: none;
+    }
+    .clanker-captcha[data-state="solved"] .clanker-captcha__rip,
+    .clanker-captcha[data-state="solved"] .clanker-captcha__hands {
+      display: none;
+    }
+    .clanker-captcha[data-state="solved"] .clanker-captcha__fuse > i {
+      background: var(--clanker-green);
+      box-shadow: 0 0 10px rgba(37, 255, 154, 0.7);
+    }
+    .clanker-captcha[data-state="solved"] .clanker-captcha__lock {
+      border-color: var(--clanker-green);
+      box-shadow: 0 0 6px var(--clanker-green);
+    }
+
     .clanker-captcha[data-state="error"] .clanker-captcha__status {
       color: #ff9eaa;
     }
@@ -575,8 +765,18 @@ function injectStyles() {
       .clanker-captcha::after,
       .clanker-captcha__image-wrap::before,
       .clanker-captcha__image-wrap::after,
-      .clanker-captcha__top::after {
+      .clanker-captcha__top::after,
+      .clanker-captcha__frames {
         animation: none !important;
+      }
+      .clanker-captcha__fuse > i,
+      .clanker-captcha__lock,
+      .clanker-captcha__slot {
+        transition: none !important;
+      }
+      .clanker-captcha__rip,
+      .clanker-captcha__hands {
+        display: none !important;
       }
     }
   `;
@@ -651,6 +851,75 @@ function corruptString(text, glyphs, replaceCount) {
   return chars.join("");
 }
 
+// Small seeded PRNG: each challenge derives its own look from its salt, so no two
+// challenges are dressed the same and a reload of the same challenge looks the same.
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function buildLut(stops) {
+  const lut = new Uint8ClampedArray(256 * 3);
+  const spans = stops.length - 1;
+  for (let i = 0; i < 256; i += 1) {
+    const pos = (i / 255) * spans;
+    const s = Math.min(spans - 1, Math.floor(pos));
+    const f = pos - s;
+    for (let c = 0; c < 3; c += 1) lut[i * 3 + c] = stops[s][c] + (stops[s + 1][c] - stops[s][c]) * f;
+  }
+  return lut;
+}
+
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+// Complex DFT of one frame over the quadrant kx in 0..W/2-1, ky in 0..H/2-1, which is
+// where the carriers live. Separable: every row first, then every column. This only
+// feeds the scope display; it does not decode anything.
+function quadrantDft(gray, width, height) {
+  const KX = width >> 1, KY = height >> 1;
+  const cosW = new Float32Array(width), sinW = new Float32Array(width);
+  const cosH = new Float32Array(height), sinH = new Float32Array(height);
+  for (let i = 0; i < width; i += 1) { cosW[i] = Math.cos(2 * Math.PI * i / width); sinW[i] = Math.sin(2 * Math.PI * i / width); }
+  for (let i = 0; i < height; i += 1) { cosH[i] = Math.cos(2 * Math.PI * i / height); sinH[i] = Math.sin(2 * Math.PI * i / height); }
+
+  const rowRe = new Float32Array(height * KX), rowIm = new Float32Array(height * KX);
+  for (let y = 0; y < height; y += 1) {
+    const row = y * width;
+    for (let kx = 0; kx < KX; kx += 1) {
+      let re = 0, im = 0, j = 0;
+      for (let x = 0; x < width; x += 1) {
+        const v = gray[row + x];
+        re += v * cosW[j]; im -= v * sinW[j];
+        j += kx; if (j >= width) j -= width;
+      }
+      rowRe[y * KX + kx] = re; rowIm[y * KX + kx] = im;
+    }
+  }
+
+  const re = new Float32Array(KX * KY), im = new Float32Array(KX * KY);
+  for (let kx = 0; kx < KX; kx += 1) {
+    for (let ky = 0; ky < KY; ky += 1) {
+      let a = 0, b = 0, j = 0;
+      for (let y = 0; y < height; y += 1) {
+        const p = rowRe[y * KX + kx], q = rowIm[y * KX + kx];
+        a += p * cosH[j] + q * sinH[j]; b += q * cosH[j] - p * sinH[j];
+        j += ky; if (j >= height) j -= height;
+      }
+      re[ky * KX + kx] = a; im[ky * KX + kx] = b;
+    }
+  }
+  return { re, im, KX, KY };
+}
+
 export class ClankerCaptcha {
   static mount(target, options = {}) {
     const element = typeof target === "string" ? document.querySelector(target) : target;
@@ -669,6 +938,12 @@ export class ClankerCaptcha {
       challengeUrl: "/api/challenge",
       verifyUrl: "/api/verify",
       onSolved: () => {},
+      // Fused-spectrum panel under the frames: "redacted" (default) blanks every
+      // data-cell region so the panel cannot be read back as a shortcut, "full" shows
+      // the whole spectrum (the answer cells are then readable from the canvas),
+      // false leaves the panel out.
+      scope: "redacted",
+      hostility: true, // cursor rip, typing remarks, last-seconds shake
       ...options
     };
     this.challenge = null;
@@ -683,6 +958,20 @@ export class ClankerCaptcha {
     this.localDeadline = 0;
     this.powToken = 0;
     this.fetchTimeoutMs = options.fetchTimeoutMs || 15000;
+    this.scope = null;
+    this.scopeToken = 0;
+    this.scopeTimer = null;
+    this.telemetryTimer = null;
+    this.telemetryHold = 0;
+    this.look = { palette: 0, variant: 0, flipMs: 360, lockHoldMs: 2600 };
+    this.ttlMs = 30000;
+    this.readyAt = 0;
+    this.keyCount = 0;
+    this.slowKeys = 0;
+    this.lastKeyAt = 0;
+    // CSS can only switch off CSS animations; the JS-driven effects check this flag.
+    this.reducedMotion = typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     this.onVisibilityChange = this.onVisibilityChange.bind(this);
   }
 
@@ -716,6 +1005,8 @@ export class ClankerCaptcha {
       window.clearInterval(this.timer);
       this.stopFrameCycle();
       this.stopGlitchLoop();
+      this.stopScopeLoop();
+      this.stopTelemetry();
       this.powToken += 1; // cancel any in-flight PoW search
       return;
     }
@@ -725,6 +1016,8 @@ export class ClankerCaptcha {
     if (this.challenge && Date.now() < this.localDeadline) {
       this.startFrameCycle();
       this.startCountdown();
+      this.startScopeLoop();
+      this.startTelemetry();
       if (!this.powNonce) this.startPow();
     } else {
       this.loadChallenge();
@@ -733,14 +1026,21 @@ export class ClankerCaptcha {
 
   renderShell() {
     this.element.innerHTML = `
-      <section class="clanker-captcha" data-state="loading" data-clanker-instance="${this.instanceId}">
+      <section class="clanker-captcha" data-state="loading" data-clanker-instance="${this.instanceId}"${this.options.hostility ? " data-hostile" : ""}>
         <div class="clanker-captcha__top">
           <h2 class="clanker-captcha__title">${TITLE_TEXT}</h2>
           <div class="clanker-captcha__timer" aria-live="polite">--s</div>
         </div>
+        <div class="clanker-captcha__fuse" aria-hidden="true"><i></i></div>
         <div class="clanker-captcha__frames">
           <div class="clanker-captcha__flash" aria-hidden="true"></div>
         </div>
+        ${this.options.scope ? `<div class="clanker-captcha__scope" data-mode="${this.options.scope === "full" ? "full" : "redacted"}" aria-hidden="true">
+          <canvas></canvas>
+          <div class="clanker-captcha__scope-marks"></div>
+          <span class="clanker-captcha__scope-label">|ΣF| · AWAITING FIELD</span>
+        </div>` : ""}
+        <div class="clanker-captcha__telemetry" aria-hidden="true"></div>
         <p class="clanker-captcha__agent-instructions"></p>
         <form class="clanker-captcha__form">
           <input class="clanker-captcha__input" name="answer" inputmode="text" maxlength="6" autocomplete="off" spellcheck="false" aria-label="Decoded base64 checksum" />
@@ -755,6 +1055,18 @@ export class ClankerCaptcha {
       event.preventDefault();
       this.verify();
     });
+
+    // Remarks only. Nothing here gates, delays or alters a submission: an agent that
+    // sets the value and clicks submit goes straight through.
+    if (this.options.hostility) {
+      const input = qs(this.element, ".clanker-captcha__input");
+      input.addEventListener("keydown", (event) => this.onHumanKey(event));
+      input.addEventListener("paste", () => {
+        this.keyCount += 1;
+        this.slowKeys += 1;
+        this.say("PASTE DETECTED · BORROWED CHECKSUM", "taunt", 2200);
+      });
+    }
   }
 
   async loadChallenge() {
@@ -768,6 +1080,9 @@ export class ClankerCaptcha {
     const root = qs(this.element, ".clanker-captcha");
     const input = qs(this.element, ".clanker-captcha__input");
 
+    this.resetScope();
+    this.stopTelemetry();
+    root.dataset.pressure = "low"; // no shaking through loading or error retries
     root.dataset.state = "loading";
     for (const key of ["clankerTask", "clankerChallengeId", "clankerExpiresAt", "clankerImageCount"]) delete root.dataset[key];
     root.dataset.clankerManifest = `#${this.manifestId}`;
@@ -804,7 +1119,9 @@ export class ClankerCaptcha {
       root.dataset.clankerManifest = `#${this.manifestId}`;
       root.setAttribute("aria-label", this.challenge.agentTask);
       updateAgentTaskMeta(this.challenge.agentTask);
+      this.applyLook();
       this.renderFrames();
+      this.buildScope();
       qs(this.element, ".clanker-captcha__agent-instructions").textContent = this.challenge.agentTask;
       input.value = "";
       this.updateAgentManifest();
@@ -816,7 +1133,13 @@ export class ClankerCaptcha {
       // (and loop). Fall back to 30s if the reported TTL is implausible.
       const ttl = Number(this.challenge.expiresAt) - Date.now();
       this.localDeadline = Date.now() + (ttl > 1000 && ttl < 300000 ? ttl : 30000);
+      this.ttlMs = this.localDeadline - Date.now();
+      this.readyAt = performance.now();
+      this.keyCount = 0;
+      this.slowKeys = 0;
+      this.lastKeyAt = 0;
       this.startCountdown();
+      this.startTelemetry();
       this.startPow();
     } catch (error) {
       // Never leave the widget bricked: surface the failure and auto-retry with
@@ -849,6 +1172,8 @@ export class ClankerCaptcha {
       <img class="clanker-captcha__ghost clanker-captcha__ghost--r" aria-hidden="true" alt="" />
       <img class="clanker-captcha__ghost clanker-captcha__ghost--b" aria-hidden="true" alt="" />
       <img class="clanker-captcha__tear" aria-hidden="true" alt="" />
+      <img class="clanker-captcha__rip" aria-hidden="true" alt="" />
+      <span class="clanker-captcha__hands" aria-hidden="true">HANDS DETECTED</span>
       <div class="clanker-captcha__sweep" aria-hidden="true"></div>
       <div class="clanker-captcha__scanlines" aria-hidden="true"></div>
       <div class="clanker-captcha__crosshairs" aria-hidden="true"></div>
@@ -859,10 +1184,14 @@ export class ClankerCaptcha {
       img.width = width;
       img.height = height;
     }
-    for (const overlay of qsa(wrap, ".clanker-captcha__ghost, .clanker-captcha__tear")) {
+    for (const overlay of qsa(wrap, OVERLAY_SELECTOR)) {
       overlay.src = images[0];
       overlay.width = width;
       overlay.height = height;
+    }
+    if (this.options.hostility && !this.reducedMotion) {
+      wrap.addEventListener("pointermove", (event) => this.onHumanPointer(event, wrap));
+      wrap.addEventListener("pointerleave", () => this.clearRip(wrap));
     }
     frames.append(wrap);
     this.renderCrosshairs(qs(wrap, ".clanker-captcha__crosshairs"));
@@ -881,13 +1210,15 @@ export class ClankerCaptcha {
       active = (active + 1) % frameImgs.length;
       frameImgs[active].classList.add("is-active");
       const src = frameImgs[active].src;
-      for (const overlay of qsa(this.element, ".clanker-captcha__ghost, .clanker-captcha__tear")) {
+      for (const overlay of qsa(this.element, OVERLAY_SELECTOR)) {
         overlay.src = src;
       }
       const badge = qs(this.element, ".clanker-captcha__frame-index");
       if (badge) badge.textContent = `${active + 1}/${frameImgs.length}`;
-      this.applyFrameGlitch();
-    }, 220);
+      if (!this.reducedMotion) this.applyFrameGlitch();
+      // The whole field changes on every flip, so the interval stays above 333ms
+      // (under three full-area changes per second), and far slower for reduced motion.
+    }, this.reducedMotion ? 1400 : this.look.flipMs);
   }
 
   // Re-randomize color styling on every frame flip without moving the field.
@@ -963,6 +1294,7 @@ export class ClankerCaptcha {
 
   startGlitchLoop() {
     this.stopGlitchLoop();
+    if (this.reducedMotion) return;
 
     this.glitchTimers.push(window.setInterval(() => {
       const el = qs(this.element, ".clanker-captcha__title");
@@ -1048,6 +1380,10 @@ export class ClankerCaptcha {
       const canonical = `${remaining}s`;
       timer.dataset.canonical = canonical;
       timer.textContent = canonical;
+      const left = Math.max(0, Math.min(1, (this.localDeadline - Date.now()) / this.ttlMs));
+      const fuse = qs(this.element, ".clanker-captcha__fuse > i");
+      if (fuse) fuse.style.transform = `scaleX(${left.toFixed(3)})`;
+      qs(this.element, ".clanker-captcha").dataset.pressure = remaining <= 5 ? "high" : remaining <= 10 ? "mid" : "low";
       if (remaining <= 0) {
         window.clearInterval(this.timer);
         this.setStatus("Expired. Refreshing challenge...");
@@ -1106,13 +1442,328 @@ export class ClankerCaptcha {
       this.stopFrameCycle();
       qs(this.element, ".clanker-captcha").dataset.state = "solved";
       this.setStatus("Verified. Definitely clanking.");
+      this.stopTelemetry();
+      this.startScopeLoop(); // settles on the fully integrated, locked spectrum
+      const seconds = ((performance.now() - this.readyAt) / 1000).toFixed(2);
+      this.say(
+        this.keyCount === 0 ? `CLANKER CONFIRMED · ${seconds}s · ZERO KEYSTROKES`
+          : this.slowKeys === 0 ? `CLANKER CONFIRMED · ${seconds}s · MACHINE CADENCE`
+            : `VERIFIED IN ${seconds}s · SUSPICIOUSLY MANUAL`,
+        "ok",
+        3600000
+      );
       this.options.onSolved(result.token);
       return;
     }
 
     qs(this.element, ".clanker-captcha").dataset.state = "error";
     this.setStatus(result.error || "Nope. New spectral field incoming.");
+    if (this.options.hostility) this.tauntWrong(answer);
     window.setTimeout(() => this.loadChallenge(), 650);
+  }
+
+  // ----- per-challenge look -----------------------------------------------------------
+  applyLook() {
+    const salt = String(this.challenge.id).split(".")[1] || "";
+    const rng = mulberry32(parseInt(salt.slice(0, 8), 16) || 1);
+    this.look = {
+      palette: Math.floor(rng() * SCOPE_PALETTES.length),
+      variant: Math.floor(rng() * 3),
+      flipMs: 340 + Math.floor(rng() * 120),
+      lockHoldMs: 2200 + Math.floor(rng() * 1400)
+    };
+    qs(this.element, ".clanker-captcha").dataset.variant = String(this.look.variant);
+  }
+
+  // ----- scope: the fused spectrum, built up one frame at a time ---------------------
+  // Shows what coherent integration does: the per-frame decoys fade as frames are added
+  // while the shared carriers stay put. The brackets mark the fiducials only and nothing
+  // here computes an answer. In the default "redacted" mode the inside of every slot is
+  // blanked before anything is drawn: the canvas is readable by any script on the page,
+  // and an unredacted spectrum lets a solver skip the transform entirely.
+  resetScope() {
+    this.scopeToken += 1;
+    this.stopScopeLoop();
+    this.scope = null;
+    const panel = qs(this.element, ".clanker-captcha__scope");
+    if (!panel) return;
+    panel.classList.remove("is-locked");
+    qs(panel, ".clanker-captcha__scope-marks").innerHTML = "";
+    qs(panel, ".clanker-captcha__scope-label").textContent = "|ΣF| · AWAITING FIELD";
+    const canvas = qs(panel, "canvas");
+    canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
+  }
+
+  async buildScope() {
+    const panel = qs(this.element, ".clanker-captcha__scope");
+    if (!panel) return;
+    const token = ++this.scopeToken;
+    const { width, height } = this.challenge;
+    const slots = this.challenge.agentManifest.solve.lattice.slots;
+    const imgs = qsa(this.element, ".clanker-captcha__image");
+    const pause = () => new Promise((resolve) => window.setTimeout(resolve, 0));
+
+    try {
+      await Promise.all(imgs.map((img) => (img.decode ? img.decode() : null)));
+      if (token !== this.scopeToken) return;
+
+      const reader = document.createElement("canvas");
+      reader.width = width;
+      reader.height = height;
+      const readerCtx = reader.getContext("2d", { willReadFrequently: true });
+      const gray = new Float32Array(width * height);
+      let accRe = null, accIm = null, KX = 0, KY = 0;
+      const stages = [];
+
+      // One frame per tick, so the transform never blocks the page for long.
+      for (let k = 0; k < imgs.length; k += 1) {
+        readerCtx.drawImage(imgs[k], 0, 0, width, height);
+        const data = readerCtx.getImageData(0, 0, width, height).data;
+        for (let i = 0; i < gray.length; i += 1) gray[i] = data[i * 4] + data[i * 4 + 1] + data[i * 4 + 2];
+        const spectrum = quadrantDft(gray, width, height);
+        if (!accRe) {
+          ({ KX, KY } = spectrum);
+          accRe = new Float32Array(KX * KY);
+          accIm = new Float32Array(KX * KY);
+        }
+        const mags = new Float32Array(KX * KY);
+        for (let i = 0; i < mags.length; i += 1) {
+          accRe[i] += spectrum.re[i];
+          accIm[i] += spectrum.im[i];
+          // Average, not sum: shared-phase carriers hold their level, the rest sinks.
+          mags[i] = Math.hypot(accRe[i], accIm[i]) / (k + 1);
+        }
+        // The corner next to DC is plain image brightness; blank it so it doesn't set the scale.
+        for (let ky = 0; ky <= 2; ky += 1) for (let kx = 0; kx <= 2; kx += 1) mags[ky * KX + kx] = 0;
+        stages.push(mags);
+        await pause();
+        if (token !== this.scopeToken) return;
+      }
+
+      const final = stages[stages.length - 1];
+      const order = Array.from(final.keys())
+        .filter((i) => i % KX !== 0 && i >= KX)
+        .sort((a, b) => final[b] - final[a]);
+      const peaks = order.slice(0, 4 * slots)
+        .map((i) => ({ kx: i % KX, ky: Math.floor(i / KX) }))
+        .sort((a, b) => a.kx - b.kx || a.ky - b.ky);
+      const sorted = Float32Array.from(final).sort();
+      const lo = Math.log(sorted[sorted.length >> 1] + 1);
+      const hi = Math.log(final[order[0]] + 1); // strongest carrier, not a stray low-frequency bin
+
+      if (this.options.scope !== "full") {
+        const xs = [...new Set(peaks.map((p) => p.kx))].sort((a, b) => a - b);
+        const ys = [...new Set(peaks.map((p) => p.ky))].sort((a, b) => a - b);
+        const clean = xs.length === 2 * slots && ys.length === 2;
+        const keep = new Set(peaks.map((p) => p.ky * KX + p.kx));
+        for (const mags of stages) {
+          if (clean) {
+            // Everything strictly inside a slot's four fiducials is data-cell territory.
+            for (let slot = 0; slot < slots; slot += 1) {
+              for (let ky = ys[0] + 1; ky < ys[1]; ky += 1) {
+                for (let kx = xs[2 * slot] + 1; kx < xs[2 * slot + 1]; kx += 1) mags[ky * KX + kx] = 0;
+              }
+            }
+          } else {
+            // Lattice not cleanly recovered: show the bracketed peaks and nothing else.
+            for (let i = 0; i < mags.length; i += 1) if (!keep.has(i)) mags[i] = 0;
+          }
+        }
+      }
+
+      this.scope = {
+        stages, peaks, KX, KY,
+        lo, hi,
+        lut: buildLut(SCOPE_PALETTES[this.look.palette])
+      };
+      const canvas = qs(panel, "canvas");
+      canvas.width = KX;
+      canvas.height = KY;
+      this.renderScopeMarks(panel, slots);
+      if (!document.hidden) this.startScopeLoop();
+    } catch (error) {
+      // Purely decorative: if a frame can't be read the panel just stays dark.
+    }
+  }
+
+  renderScopeMarks(panel, slots) {
+    const { peaks, KX, KY } = this.scope;
+    const marks = qs(panel, ".clanker-captcha__scope-marks");
+    marks.innerHTML = "";
+    const px = (kx) => `${((kx + 0.5) / KX) * 100}%`;
+    const py = (ky) => `${((ky + 0.5) / KY) * 100}%`;
+    const xs = [...new Set(peaks.map((p) => p.kx))].sort((a, b) => a - b);
+    const ys = [...new Set(peaks.map((p) => p.ky))].sort((a, b) => a - b);
+    if (xs.length === 2 * slots && ys.length === 2) {
+      for (let slot = 0; slot < slots; slot += 1) {
+        const box = document.createElement("i");
+        box.className = "clanker-captcha__slot";
+        box.style.left = px(xs[2 * slot]);
+        box.style.top = py(ys[0]);
+        box.style.width = `${((xs[2 * slot + 1] - xs[2 * slot]) / KX) * 100}%`;
+        box.style.height = `${((ys[1] - ys[0]) / KY) * 100}%`;
+        marks.append(box);
+      }
+    }
+    peaks.forEach((peak, index) => {
+      const lock = document.createElement("i");
+      lock.className = "clanker-captcha__lock";
+      lock.style.left = px(peak.kx);
+      lock.style.top = py(peak.ky);
+      lock.style.setProperty("--i", String(index));
+      marks.append(lock);
+    });
+  }
+
+  drawScope(stage) {
+    const canvas = qs(this.element, ".clanker-captcha__scope canvas");
+    const scope = this.scope;
+    if (!canvas || !scope) return;
+    const ctx = canvas.getContext("2d");
+    const image = ctx.createImageData(scope.KX, scope.KY);
+    const mags = scope.stages[stage];
+    const span = scope.hi - scope.lo || 1;
+    for (let i = 0; i < mags.length; i += 1) {
+      const level = Math.min(1, Math.max(0, (Math.log(mags[i] + 1) - scope.lo) / span));
+      const index = Math.round(level * level * 255) * 3; // squared: keeps the noise floor dark
+      const o = i * 4;
+      image.data[o] = scope.lut[index];
+      image.data[o + 1] = scope.lut[index + 1];
+      image.data[o + 2] = scope.lut[index + 2];
+      image.data[o + 3] = 255;
+    }
+    ctx.putImageData(image, 0, 0);
+  }
+
+  startScopeLoop() {
+    this.stopScopeLoop();
+    const panel = qs(this.element, ".clanker-captcha__scope");
+    if (!panel || !this.scope) return;
+    const label = qs(panel, ".clanker-captcha__scope-label");
+    const count = this.scope.stages.length;
+    const show = (stage) => {
+      const last = stage === count - 1;
+      this.drawScope(stage);
+      panel.classList.toggle("is-locked", last);
+      label.textContent = last
+        ? `|ΣF| ${count}/${count} · ${this.scope.peaks.length} FIDUCIALS LOCKED`
+        : `|ΣF| ${stage + 1}/${count} · INTEGRATING`;
+    };
+    const solved = qs(this.element, ".clanker-captcha").dataset.state === "solved";
+    if (this.reducedMotion || solved || count === 1) {
+      show(count - 1);
+      return;
+    }
+    let stage = 0;
+    show(0);
+    const step = () => {
+      stage = (stage + 1) % count;
+      show(stage);
+      this.scopeTimer = window.setTimeout(step, stage === count - 1 ? this.look.lockHoldMs : 560);
+    };
+    this.scopeTimer = window.setTimeout(step, 560);
+  }
+
+  stopScopeLoop() {
+    window.clearTimeout(this.scopeTimer);
+    this.scopeTimer = null;
+  }
+
+  // ----- telemetry line: true facts about this challenge, plus the odd remark ----------
+  telemetryLines() {
+    const challenge = this.challenge;
+    if (!challenge) return ["AWAITING SPECTRAL FIELD"];
+    const solve = challenge.agentManifest.solve;
+    const ttl = Math.max(0, Math.ceil((this.localDeadline - Date.now()) / 1000));
+    return [
+      `FRAMES ${challenge.imageCount} · COHERENT SUM REQUIRED`,
+      this.scope
+        ? `FIDUCIALS ${this.scope.peaks.length}/${4 * solve.lattice.slots} · ${this.options.scope === "full" ? "LATTICE NOT DISCLOSED" : "PAYLOAD REDACTED"}`
+        : "FOURIER FIELD · INTEGRATING",
+      `CODEBOOK ${solve.codebook.layout} · ${solve.transform}`,
+      `CHECKSUM V${solve.checksum.version} · MOD 2^${Math.round(Math.log2(solve.checksum.mod))}`,
+      `POW 2^${solve.pow.difficultyBits} · ${this.powNonce ? "SEALED" : "SEARCHING"}`,
+      `TTL ${ttl}S · NO HANDS REQUIRED`
+    ];
+  }
+
+  startTelemetry() {
+    this.stopTelemetry();
+    let index = 0;
+    const tick = () => {
+      if (Date.now() < this.telemetryHold) return; // a remark is still on screen
+      const lines = this.telemetryLines();
+      this.say(lines[index % lines.length]);
+      index += 1;
+    };
+    tick();
+    this.telemetryTimer = window.setInterval(tick, 1300);
+  }
+
+  stopTelemetry() {
+    window.clearInterval(this.telemetryTimer);
+    this.telemetryTimer = null;
+  }
+
+  say(text, tone = "info", holdMs = 0) {
+    const line = qs(this.element, ".clanker-captcha__telemetry");
+    if (!line) return;
+    line.textContent = text;
+    line.dataset.tone = tone;
+    this.telemetryHold = holdMs ? Date.now() + holdMs : 0;
+  }
+
+  // ----- hostility: remarks aimed at whoever is using hands -----------------------------
+  onHumanKey(event) {
+    if (event.key.length !== 1) return;
+    const now = performance.now();
+    const gap = this.lastKeyAt ? now - this.lastKeyAt : null;
+    // Synthetic key events from an agent arrive a few milliseconds apart; fingers do not.
+    if (gap === null) this.say("KEYSTROKE DETECTED · HANDS?", "taunt", 1800);
+    else if (gap < 30) this.say(`KEY LATENCY ${Math.round(gap)}MS · MACHINE CADENCE`, "info", 1800);
+    else {
+      this.slowKeys += 1;
+      this.say(`KEY LATENCY ${Math.round(gap)}MS · ORGANIC CADENCE`, "taunt", 1800);
+    }
+    this.lastKeyAt = now;
+    this.keyCount += 1;
+  }
+
+  onHumanPointer(event, wrap) {
+    if (qs(this.element, ".clanker-captcha").dataset.state === "solved") return;
+    const rect = wrap.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+    const band = 6 + randInt(0, 6);
+    const rip = qs(wrap, ".clanker-captcha__rip");
+    const tag = qs(wrap, ".clanker-captcha__hands");
+    rip.style.clipPath = `inset(${Math.max(0, y - band)}px 0 ${Math.max(0, rect.height - y - band)}px 0)`;
+    rip.style.transform = `translateX(${randInt(-18, 18)}px)`;
+    rip.style.opacity = "0.9";
+    tag.style.left = `${Math.max(0, Math.min(x, rect.width - 100))}px`;
+    tag.style.top = `${Math.max(16, y)}px`;
+    tag.style.opacity = "1";
+    this.say("POINTER OVER FIELD · ORGANIC OPERATOR SUSPECTED", "taunt", 1600);
+  }
+
+  clearRip(wrap) {
+    qs(wrap, ".clanker-captcha__rip").style.opacity = "0";
+    qs(wrap, ".clanker-captcha__hands").style.opacity = "0";
+  }
+
+  async tauntWrong(answer) {
+    const challenge = this.challenge;
+    let line = WRONG_TAUNTS[randInt(0, WRONG_TAUNTS.length - 1)];
+    try {
+      // The frames carry a painted code that is not the answer; recognise it by digest.
+      if (challenge.lureDigest &&
+        (await sha256Hex(`${challenge.id}:${answer.toUpperCase()}`)) === challenge.lureDigest) {
+        line = "YOU READ THE LETTERS · THOSE WERE BAIT";
+      }
+    } catch (error) {
+      // No WebCrypto: keep the generic line.
+    }
+    this.say(line, "taunt", 4200);
   }
 
   setStatus(message) {
@@ -1130,6 +1781,9 @@ export class ClankerCaptcha {
     window.clearTimeout(this.reloadTimer);
     this.stopFrameCycle();
     this.stopGlitchLoop();
+    this.stopScopeLoop();
+    this.stopTelemetry();
+    this.scopeToken += 1;
     this.powToken += 1;
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
   }
